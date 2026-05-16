@@ -4,13 +4,16 @@ Fetches notifications from API and returns top-N by weight (Placement > Result >
 Uses a Min-Heap to efficiently maintain top-N as new notifications stream in.
 """
 
-import requests
 import heapq
 from datetime import datetime
+from logger import get_logger, http_get, log_timing
+
+# ── LOGGER ───────────────────────────────────────────────────────────────────
+log = get_logger("priority_inbox")
 
 # ── CONFIG ───────────────────────────────────────────────────────────────────
 BASE_URL   = "http://4.224.186.213/evaluation-service"
-AUTH_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJNYXBDbGFpbXMiOnsiYXVkIjoiaHR0cDovLzIwLjI0NC41Ni4xNDQvZXZhbHVhdGlvbi1zZXJ2aWNlIiwiZW1haWwiOiJnYW5lc2gucDIwMjJhQHZpdC5hYy5pbiIsImV4cCI6MTc3ODkyOTgzOCwiaWF0IjoxNzc4OTI4OTM4LCJpc3MiOiJBZmZvcmQgTWVkaWNhbCBUZWNobm9sb2dpZXMgUHJpdmF0ZSBMaW1pdGVkIiwianRpIjoiNGJkOTY2NmEtY2QzOC00Y2I4LTllZWEtZmY4ODBlYzI2N2ZiIiwibG9jYWxlIjoiZW4tSU4iLCJuYW1lIjoiZ2FuZXNoIHBlbW1hc2FuaSIsInN1YiI6IjViODMxNjQ5LWQyNzctNDU4YS1hZjJlLWI1MWQxYmYwZDM0MyJ9LCJlbWFpbCI6ImdhbmVzaC5wMjAyMmFAdml0LmFjLmluIiwibmFtZSI6ImdhbmVzaCBwZW1tYXNhbmkiLCJyb2xsTm8iOiIyMm1pczA1MjUiLCJhY2Nlc3NDb2RlIjoiU2ZGdVdnIiwiY2xpZW50SUQiOiI1YjgzMTY0OS1kMjc3LTQ1OGEtYWYyZS1iNTFkMWJmMGQzNDMiLCJjbGllbnRTZWNyZXQiOiJkckRHdnRyZEFKUER3ZlJIIn0.WnGb58srVfTkOseU5LjIHnEC_x4n6uuq4kOC46TAl5o"
+AUTH_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJNYXBDbGFpbXMiOnsiYXVkIjoiaHR0cDovLzIwLjI0NC41Ni4xNDQvZXZhbHVhdGlvbi1zZXJ2aWNlIiwiZW1haWwiOiJnYW5lc2gucDIwMjJhQHZpdC5hYy5pbiIsImV4cCI6MTc3ODkzMjQ5NCwiaWF0IjoxNzc4OTMxNTk0LCJpc3MiOiJBZmZvcmQgTWVkaWNhbCBUZWNobm9sb2dpZXMgUHJpdmF0ZSBMaW1pdGVkIiwianRpIjoiMTNlZDExODUtOWMzZi00MjQyLTg3ZGMtNDBiZTAyN2ZjNjcxIiwibG9jYWxlIjoiZW4tSU4iLCJuYW1lIjoiZ2FuZXNoIHBlbW1hc2FuaSIsInN1YiI6IjViODMxNjQ5LWQyNzctNDU4YS1hZjJlLWI1MWQxYmYwZDM0MyJ9LCJlbWFpbCI6ImdhbmVzaC5wMjAyMmFAdml0LmFjLmluIiwibmFtZSI6ImdhbmVzaCBwZW1tYXNhbmkiLCJyb2xsTm8iOiIyMm1pczA1MjUiLCJhY2Nlc3NDb2RlIjoiU2ZGdVdnIiwiY2xpZW50SUQiOiI1YjgzMTY0OS1kMjc3LTQ1OGEtYWYyZS1iNTFkMWJmMGQzNDMiLCJjbGllbnRTZWNyZXQiOiJkckRHdnRyZEFKUER3ZlJIIn0.63SnvdLH1o6jqUYFgAluHRPO-cVSqG1VXXRJI_x9O5A"
 
 HEADERS = {
     "Authorization": f"Bearer {AUTH_TOKEN}",
@@ -24,7 +27,7 @@ TYPE_WEIGHT = {
     "Event"    : 1
 }
 
-TOP_N = 10   # change to 15, 20, etc. as needed
+TOP_N = 10
 
 
 # ── SCORING ──────────────────────────────────────────────────────────────────
@@ -42,34 +45,40 @@ def compute_score(notification):
 
 # ── FETCH ─────────────────────────────────────────────────────────────────────
 
+@log_timing(logger=log)
 def fetch_notifications():
-    response = requests.get(f"{BASE_URL}/notifications", headers=HEADERS)
-    response.raise_for_status()
-    return response.json()["notifications"]
+    notifications = http_get(
+        f"{BASE_URL}/notifications", log, headers=HEADERS
+    ).json()["notifications"]
+    log.info("Notifications fetched", extra={"count": len(notifications)})
+    return notifications
 
 
 # ── TOP-N WITH MIN-HEAP ───────────────────────────────────────────────────────
 
+@log_timing(logger=log)
 def get_top_n(notifications, n=TOP_N):
     """
     Efficiently maintain top-N notifications using a min-heap of size N.
     As new notifications come in, this runs in O(log N) per notification.
-    
+
     Heap stores (score, index, notification) — index breaks score ties.
     """
-    heap = []   # min-heap
+    log.debug("Building top-N heap",
+              extra={"total_notifications": len(notifications), "n": n})
+    heap = []
 
     for idx, notif in enumerate(notifications):
         score = compute_score(notif)
-        # Push onto heap
         heapq.heappush(heap, (score, idx, notif))
-        # Keep only top N
         if len(heap) > n:
-            heapq.heappop(heap)   # remove lowest-score item
+            heapq.heappop(heap)
 
-    # Sort descending (highest priority first)
     top = sorted(heap, key=lambda x: x[0], reverse=True)
-    return [(score, notif) for score, _, notif in top]
+    result = [(score, notif) for score, _, notif in top]
+
+    log.debug("Heap complete", extra={"selected": len(result)})
+    return result
 
 
 # ── DISPLAY ───────────────────────────────────────────────────────────────────
@@ -124,9 +133,15 @@ def simulate_streaming(existing_notifications):
         }
     ]
 
+    log.info("Streaming simulation started",
+             extra={"new_notifications": len(new_notifications)})
     print("\n[Streaming] 3 new notifications arrived...")
+
     all_notifications = existing_notifications + new_notifications
     top = get_top_n(all_notifications, TOP_N)
+
+    log.info("Inbox recomputed after stream",
+             extra={"total_pool": len(all_notifications), "top_n": len(top)})
 
     print("\n" + "=" * 72)
     print(f"  🔔  PRIORITY INBOX (After New Arrivals)  —  Top {TOP_N}")
@@ -148,6 +163,8 @@ def simulate_streaming(existing_notifications):
 # ── MAIN ─────────────────────────────────────────────────────────────────────
 
 def main():
+    log.info("Priority Inbox starting")
+
     print("[1] Fetching notifications from API...")
     notifications = fetch_notifications()
     print(f"    Fetched {len(notifications)} notifications.")
@@ -159,6 +176,8 @@ def main():
 
     print("[3] Simulating new incoming notifications (streaming test)...")
     simulate_streaming(notifications)
+
+    log.info("Priority Inbox finished")
 
 
 if __name__ == "__main__":
